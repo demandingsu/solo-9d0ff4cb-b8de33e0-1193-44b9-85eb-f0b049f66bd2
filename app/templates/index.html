@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>试织 · 长浮线检查</title>
+<style>
+  :root {
+    --up: #2b6cb0;      /* 经线在上 = 1 */
+    --down: #edf2f7;    /* 经线在下 = 0 */
+    --line: #cbd5e0;
+    --accent: #c53030;
+    --bg: #f7fafc;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 16px;
+    font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    background: var(--bg); color: #1a202c;
+  }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  .card {
+    background: #fff; border: 1px solid var(--line); border-radius: 8px;
+    padding: 12px 14px; margin-bottom: 14px;
+  }
+  label { font-size: 13px; color: #4a5568; }
+  textarea, input, select, button {
+    font: inherit; font-size: 14px; padding: 6px 8px;
+    border: 1px solid var(--line); border-radius: 6px; background: #fff;
+  }
+  textarea { width: 100%; min-height: 96px; font-family: ui-monospace, monospace; }
+  button { cursor: pointer; background: #2b6cb0; color: #fff; border-color: #2b6cb0; }
+  button.secondary { background: #fff; color: #2b6cb0; }
+  button.danger { background: var(--accent); border-color: var(--accent); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field input { width: 96px; }
+  .hint { font-size: 12px; color: #718096; margin-top: 6px; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 14px; }
+  @media (max-width: 1100px) { .layout { grid-template-columns: 1fr; } }
+  table.grid { border-collapse: collapse; font-family: ui-monospace, monospace; }
+  table.grid th {
+    font-weight: normal; font-size: 11px; color: #718096;
+    padding: 2px 4px; min-width: 26px; text-align: center;
+  }
+  table.grid th.rowhead { min-width: 52px; text-align: right; padding-right: 8px; }
+  table.grid td {
+    width: 26px; height: 26px; padding: 0;
+    border: 1px solid #e2e8f0; text-align: center; cursor: pointer;
+    position: relative; font-size: 11px; color: #4a5568;
+  }
+  td.v1 { background: var(--up); color: #e2e8f0; }
+  td.v0 { background: var(--down); }
+  td.edited::after {
+    content: ""; position: absolute; right: 2px; top: 2px;
+    width: 7px; height: 7px; border-radius: 50%;
+    background: var(--accent); border: 1px solid #fff;
+  }
+  td:hover { outline: 2px solid #d69e2e; outline-offset: -2px; }
+  .seg-list { font-size: 12.5px; line-height: 1.7; }
+  .seg-list .h { color: #2b6cb0; }
+  .seg-list .v { color: #6b46c1; }
+  .seg-list .none { color: #a0aec0; }
+  .badge {
+    display: inline-block; padding: 1px 7px; border-radius: 10px;
+    font-size: 12px; background: #edf2f7; color: #4a5568; margin-left: 6px;
+  }
+  .log { max-height: 260px; overflow: auto; font-size: 12.5px; }
+  .log .entry { border-bottom: 1px dashed #e2e8f0; padding: 6px 0; }
+  .added { color: var(--accent); font-weight: 600; }
+  .removed { color: #2f855a; font-weight: 600; }
+  .meta { font-size: 12.5px; color: #4a5568; margin-bottom: 8px; }
+  #error { color: var(--accent); font-size: 13px; min-height: 18px; margin-top: 8px; }
+  code { background: #edf2f7; padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<h1>试织页 · 上机前长浮线检查</h1>
+
+<div class="card">
+  <form id="setup-form">
+    <div class="row">
+      <div class="field" style="flex: 1; min-width: 260px;">
+        <label for="pattern">方格纹样（每行 0/1，1 = 经线在上，0 = 在下；空格/换行分隔）</label>
+        <textarea id="pattern">1 0 0 0
+0 1 0 0
+0 0 1 0
+0 0 0 1</textarea>
+      </div>
+      <div class="field"><label for="rep_h">竖向重复次数</label><input id="rep_h" type="number" value="4" min="1"></div>
+      <div class="field"><label for="rep_w">横向重复次数</label><input id="rep_w" type="number" value="4" min="1"></div>
+      <div class="field"><label for="max_float">浮线长度上限（格）</label><input id="max_float" type="number" value="2" min="1"></div>
+      <button type="submit">建立布面</button>
+    </div>
+    <div class="hint">布幅每边最多 100,000 格；窗口单边最多 30 格。连续同值格算一段，长度 <strong>大于上限</strong> 即为超限浮线，按实际布边截断。</div>
+    <div id="error"></div>
+  </form>
+</div>
+
+<div class="card" id="nav-card" style="display:none;">
+  <div class="row">
+    <div class="field"><label for="r0">跳到行 r0</label><input id="r0" type="number" min="0"></div>
+    <div class="field"><label for="c0">跳到列 c0</label><input id="c0" type="number" min="0"></div>
+    <div class="field"><label for="vrows">窗口行数</label><input id="vrows" type="number" value="30" min="1" max="30"></div>
+    <div class="field"><label for="vcols">窗口列数</label><input id="vcols" type="number" value="30" min="1" max="30"></div>
+    <button id="jump" type="button">跳转</button>
+    <button id="prev" class="secondary" type="button">← 上一窗</button>
+    <button id="next" class="secondary" type="button">下一窗 →</button>
+    <div class="field">
+      <label for="mode">点格模式</label>
+      <select id="mode">
+        <option value="flip">翻转单格</option>
+        <option value="revert">撤销单格改动</option>
+      </select>
+    </div>
+  </div>
+  <div class="meta" id="fabric-meta"></div>
+</div>
+
+<div class="layout" id="work" style="display:none;">
+  <div class="card">
+    <div id="grid-host"></div>
+  </div>
+  <div>
+    <div class="card">
+      <strong>与窗口相交的超限段</strong>
+      <span class="badge" id="seg-count"></span>
+      <div class="hint">坐标为整段起止（按布边截断），包含窗外部分。</div>
+      <div class="seg-list" id="seg-list" style="margin-top:8px;"></div>
+    </div>
+    <div class="card">
+      <strong>操作记录</strong>
+      <span class="badge" id="edit-count"></span>
+      <div class="log" id="log" style="margin-top:8px;"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let fabric = null;
+let view = { r0: 0, c0: 0 };
+let logs = [];
+
+function showError(msg) { $("error").textContent = msg || ""; }
+
+async function api(path, opts) {
+  const resp = await fetch(path, opts);
+  const data = await resp.json();
+  if (!resp.ok) throw new Error(data.error || ("HTTP " + resp.status));
+  return data;
+}
+
+function parsePattern(text) {
+  const rows = text.trim().split(/\n+/).map(line =>
+    line.trim().split(/\s+/).map(t => {
+      if (t === "0" || t === "1") return Number(t);
+      throw new Error("纹样只能包含 0 和 1");
+    })
+  );
+  if (!rows.length || rows.some(r => !r.length)) throw new Error("纹样不能为空");
+  const w = rows[0].length;
+  if (rows.some(r => r.length !== w)) throw new Error("纹样各行长度必须一致");
+  return rows;
+}
+
+$("setup-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  showError("");
+  try {
+    const pattern = parsePattern($("pattern").value);
+    const data = await api("/api/fabric", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        pattern,
+        rep_h: Number($("rep_h").value),
+        rep_w: Number($("rep_w").value),
+        max_float: Number($("max_float").value),
+      }),
+    });
+    fabric = data.fabric;
+    logs = [];
+    view = { r0: 0, c0: 0 };
+    $("r0").value = 0; $("c0").value = 0;
+    $("nav-card").style.display = "";
+    $("work").style.display = "";
+    await refresh();
+  } catch (err) {
+    showError(err.message);
+  }
+});
+
+function updateMeta() {
+  $("fabric-meta").innerHTML =
+    `布面 <code>${fabric.height} × ${fabric.width}</code> 格（纹样 ${fabric.ph}×${fabric.pw}，` +
+    `重复 ${fabric.rep_h}×${fabric.rep_w}），浮线上限 <code>${fabric.max_float}</code> 格。`;
+  $("edit-count").textContent = `已改 ${fabric.edits.length} 格`;
+}
+
+$("jump").addEventListener("click", async () => {
+  view.r0 = Math.max(0, Number($("r0").value) || 0);
+  view.c0 = Math.max(0, Number($("c0").value) || 0);
+  await refresh();
+});
+$("prev").addEventListener("click", async () => {
+  const dr = Number($("vrows").value), dc = Number($("vcols").value);
+  view.r0 = Math.max(0, view.r0 - dr);
+  view.c0 = Math.max(0, view.c0 - dc);
+  $("r0").value = view.r0; $("c0").value = view.c0;
+  await refresh();
+});
+$("next").addEventListener("click", async () => {
+  const dr = Number($("vrows").value), dc = Number($("vcols").value);
+  view.r0 = Math.min(fabric.height - 1, view.r0 + dr);
+  view.c0 = Math.min(fabric.width - 1, view.c0 + dc);
+  $("r0").value = view.r0; $("c0").value = view.c0;
+  await refresh();
+});
+
+function renderGrid(data) {
+  const { window: w, cells, edited } = data;
+  const editSet = new Set(edited.map(([r, c]) => r + "," + c));
+  let html = '<table class="grid"><thead><tr><th class="rowhead">r \\ c</th>';
+  for (let c = w.c0; c < w.c1; c++) html += `<th>${c}</th>`;
+  html += "</tr></thead><tbody>";
+  cells.forEach((row, i) => {
+    const r = w.r0 + i;
+    html += `<tr><th class="rowhead">${r}</th>`;
+    row.forEach((val, j) => {
+      const c = w.c0 + j;
+      const isEdit = editSet.has(i + "," + j);
+      html += `<td class="v${val}${isEdit ? " edited" : ""}" data-r="${r}" data-c="${c}" title="(${r}, ${c}) 值=${val}${isEdit ? "（已手动改动）" : ""}"></td>`;
+    });
+    html += "</tr>";
+  });
+  html += "</tbody></table>";
+  $("grid-host").innerHTML = html;
+}
+
+function segText(s) {
+  if (s.kind === "h") {
+    return `<span class="h">横浮线</span> 行 ${s.row}：列 ${s.col_start}–${s.col_end}，值=${s.value}，长度=${s.length}`;
+  }
+  return `<span class="v">竖浮线</span> 列 ${s.col}：行 ${s.row_start}–${s.row_end}，值=${s.value}，长度=${s.length}`;
+}
+
+function renderSegments(data) {
+  const segs = [...data.segments.horizontal, ...data.segments.vertical];
+  $("seg-count").textContent = `${segs.length} 段`;
+  $("seg-list").innerHTML = segs.length
+    ? segs.map(s => `<div>${segText(s)}</div>`).join("")
+    : '<div class="none">当前窗口没有相交的超限段</div>';
+}
+
+function diffLines(diff) {
+  const where = diff.kind === "h" ? `第 ${diff.line} 行` : `第 ${diff.line} 列`;
+  const parts = [];
+  for (const d of diff.added)
+    parts.push(`<span class="added">新增超限段</span> ${where} [${d.start}, ${d.end - 1}] 值=${d.value} 长度=${d.length}`);
+  for (const d of diff.removed)
+    parts.push(`<span class="removed">消失超限段</span> ${where} [${d.start}, ${d.end - 1}] 值=${d.value} 长度=${d.length}`);
+  return parts;
+}
+
+function pushLog(action, rowDiff, colDiff) {
+  const lines = [...diffLines(rowDiff), ...diffLines(colDiff)];
+  logs.unshift(
+    `<div class="entry">` +
+    `<div>${action.type === "flip" ? "翻转" : "撤销"} 格 (${action.r}, ${action.c})：` +
+    `${action.from} → ${action.to}${action.edited ? "" : "（已恢复基础纹样）"}</div>` +
+    (lines.length ? lines.map(l => `<div>· ${l}</div>`).join("") :
+      '<div class="none">· 该行、该列超限段无变化</div>') +
+    `</div>`
+  );
+  $("log").innerHTML = logs.join("");
+}
+
+async function refresh() {
+  showError("");
+  try {
+    const params = new URLSearchParams({
+      r0: view.r0, c0: view.c0,
+      rows: Number($("vrows").value), cols: Number($("vcols").value),
+    });
+    const data = await api("/api/view?" + params.toString());
+    view = { r0: data.window.r0, c0: data.window.c0 };
+    $("r0").value = view.r0; $("c0").value = view.c0;
+    renderGrid(data);
+    renderSegments(data);
+    const info = await api("/api/fabric");
+    fabric = info.fabric;
+    updateMeta();
+  } catch (err) {
+    showError(err.message);
+  }
+}
+
+$("grid-host").addEventListener("click", async (ev) => {
+  const td = ev.target.closest("td");
+  if (!td) return;
+  const r = Number(td.dataset.r), c = Number(td.dataset.c);
+  const mode = $("mode").value;
+  showError("");
+  try {
+    const data = await api("/api/cell/" + mode, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ r, c }),
+    });
+    pushLog(data.action, data.row_diff, data.col_diff);
+    await refresh();
+  } catch (err) {
+    showError(err.message);
+  }
+});
+</script>
+</body>
+</html>

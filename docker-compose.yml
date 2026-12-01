@@ -1,0 +1,8 @@
+services:
+  weave-float:
+    build: .
+    image: weave-float-check:latest
+    container_name: weave-float-check
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
