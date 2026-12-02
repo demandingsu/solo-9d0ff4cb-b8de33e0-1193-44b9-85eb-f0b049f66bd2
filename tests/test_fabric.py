@@ -221,6 +221,110 @@ class FabricModelTests(unittest.TestCase):
         merged = list(f.overlimit_intersecting("h", 0, 50, 60))
         self.assertEqual([(s, e) for s, e, v in merged], [(0, 80)])
 
+    # ------------------------------------------------------------------ #
+    # 密集同值改格连成长浮线后的单格试改
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def _build_long_float(fabric, row, col_start, col_end):
+        """把交错的 0/1 格改成同值，接成一条长浮线（1 为“上”）。"""
+        for c in range(col_start, col_end, 2):
+            while fabric.value_at(row, c) != 1:
+                fabric.flip(row, c)
+
+    def test_dense_edit_float_single_flip_is_fast_and_exact(self):
+        # 100000 宽、基础交错 1/0；把 [2001, 4001) 之间的 0 改成 1，
+        # 连成 [2000, 4001) 的一条 2000 格长浮线（> 上限 50）。
+        f = Fabric([[1, 0]], 1, 50000, 50)
+        self._build_long_float(f, 0, 2001, 4001)
+        self.assertEqual(f.run_at("h", 0, 3000), (2000, 4001, 1))
+        self.assertEqual(list(f.overlimit_intersecting("h", 0, 2900, 2930)),
+                         [(2000, 4001, 1)])
+
+        # 在长浮线中间再改一格：必须快速返回，且 diff 与朴素枚举一致。
+        grid = materialize(f)
+        before = {(s, e, v) for s, e, v in brute_runs(grid[0])
+                  if e - s > f.max_float}
+        t0 = time.time()
+        _, dh, _ = f.flip(0, 3000)
+        elapsed = time.time() - t0
+        self.assertLess(elapsed, 0.5, f"长浮线中单格试改耗时 {elapsed:.3f}s 过长")
+        grid = materialize(f)
+        after = {(s, e, v) for s, e, v in brute_runs(grid[0])
+                 if e - s > f.max_float}
+        self.assertEqual({(d["start"], d["end"], d["value"]) for d in dh["added"]},
+                         after - before)
+        self.assertEqual({(d["start"], d["end"], d["value"]) for d in dh["removed"]},
+                         before - after)
+        # 一格 0 把长浮线切成两段，均超限
+        self.assertEqual(sorted((d["start"], d["end"]) for d in dh["added"]),
+                         [(2000, 3000), (3001, 4001)])
+
+    def test_dense_edit_skip_does_not_scale_with_edit_count(self):
+        # 在同一段浮线里，改格数从 ~500 增到 ~8000，单格试改耗时不随改格
+        # 数量线性放大（端点查询直接跳过整段密集改格）。
+        def timed(n_edits):
+            f = Fabric([[1, 0]], 1, 50000, 20)
+            for c in range(2001, 2001 + n_edits * 2, 2):
+                f.flip(0, c)
+            t0 = time.time()
+            for c in range(2000, 2000 + 20):
+                f.flip(0, c)
+                f.flip(0, c)
+            return time.time() - t0
+
+        small, large = timed(250), timed(2000)
+        self.assertLess(large, small * 6 + 0.5,
+                        f"改格 8 倍后耗时放大过多：{small:.3f}s -> {large:.3f}s")
+
+    def test_high_max_float_single_flip_is_fast(self):
+        # 上限 50000 的两段式布面：单格试改只查邻接的 3 个段，不随上限扫描。
+        f = Fabric([[1]], 100000, 100000, 50000)
+        self.assertEqual(f.run_at("h", 0, 0), (0, 100000, 1))
+        t0 = time.time()
+        action, dh, dv = f.flip(50000, 50000)
+        self.assertLess(time.time() - t0, 0.5, "高上限下单格试改过慢")
+        # 100000 的整段被切成两段 50000，长度不 > 50000，故只报消失
+        self.assertEqual({(d["start"], d["end"]) for d in dh["removed"]},
+                         {(0, 100000)})
+        self.assertEqual(dh["added"], [])
+        # 撤销后接回：整段重新出现
+        _, dh2, dv2 = f.revert(50000, 50000)
+        self.assertEqual({(d["start"], d["end"]) for d in dh2["added"]},
+                         {(0, 100000)})
+        self.assertEqual(dh2["removed"], [])
+
+    def test_dense_run_window_query_skips_edits(self):
+        # 窗口落在密集改格连成的长段中：窗口查询直接跳过整段改格。
+        f = Fabric([[1, 0]], 1, 50000, 20)
+        for c in range(2001, 12001, 2):
+            f.flip(0, c)
+        self.assertEqual(f.run_at("h", 0, 7000), (2000, 12001, 1))
+        t0 = time.time()
+        for _ in range(200):
+            got = list(f.overlimit_intersecting("h", 0, 6990, 7020))
+        self.assertLess(time.time() - t0, 1.0)
+        self.assertEqual(got, [(2000, 12001, 1)])
+        # 长段跨窗：窗口只与中段相交，仍返回整段坐标
+        self.assertEqual(list(f.overlimit_intersecting("h", 0, 11990, 12010)),
+                         [(2000, 12001, 1)])
+
+    def test_dense_edit_indices_stay_sparse(self):
+        # 零星改格时索引规模与改格数同阶；改格撤销后线索引收回。
+        f = Fabric([[1, 0, 1]], 2, 2, 1)
+        f.flip(0, 1)
+        f.flip(1, 4)
+        n_edits = sum(len(cols) for cols in f.row_edits.values())
+        total = sum(len(ix.positions) + len(ix.special_true) + len(ix.blocked)
+                    for store in f._line_idx.values() for ix in store.values())
+        self.assertLessEqual(total, 8 * n_edits)  # 至多常数倍
+        line_h = f._line_idx["h"].get(0)
+        self.assertEqual(line_h.positions, [1])
+        self.assertLess(len(line_h.special_true), 4)
+        self.assertLess(len(line_h.blocked), 4)
+        f.revert(0, 1)
+        f.revert(1, 4)
+        self.assertEqual(f._line_idx, {"h": {}, "v": {}})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

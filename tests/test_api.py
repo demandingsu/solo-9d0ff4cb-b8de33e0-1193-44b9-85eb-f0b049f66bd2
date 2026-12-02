@@ -121,6 +121,38 @@ class ApiTests(unittest.TestCase):
         resp = self.client.post("/api/cell/flip", json={"r": 16, "c": 0})
         self.assertEqual(resp.status_code, 400)
 
+    def test_dense_edit_long_float_single_flip_via_api(self):
+        # 交错纹样连成长浮线后，中间再改一格：API 仍准确回报行、列 diff。
+        self.create(pattern=[[1, 0]], rep_h=1, rep_w=60, max_float=10)
+        for c in range(1, 40, 2):
+            self.client.post("/api/cell/flip", json={"r": 0, "c": c})
+        data = self.client.get("/api/view?r0=0&c0=0&rows=1&cols=30").get_json()
+        h = data["segments"]["horizontal"]
+        self.assertTrue(any(s["start"] == [0, 0] and s["length"] == 41 for s in h))
+        flip = self.client.post("/api/cell/flip", json={"r": 0, "c": 20}).get_json()
+        added = {(d["start"], d["end"]) for d in flip["row_diff"]["added"]}
+        self.assertEqual(added, {(0, 20), (21, 41)})
+        removed = {(d["start"], d["end"]) for d in flip["row_diff"]["removed"]}
+        self.assertEqual(removed, {(0, 41)})
+        # 竖列只有一格改动，列方向整列 1 格不受影响（未超过上限）
+        self.assertEqual(flip["col_diff"]["added"], [])
+        self.assertEqual(flip["col_diff"]["removed"], [])
+
+    def test_high_limit_window_returns_whole_segment(self):
+        self.create(pattern=[[1]], rep_h=200, rep_w=200, max_float=150)
+        data = self.client.get("/api/view?r0=90&c0=90&rows=10&cols=10").get_json()
+        h = data["segments"]["horizontal"]
+        self.assertEqual(len(h), 10)
+        for seg in h:
+            self.assertEqual((seg["start"][1], seg["end"][1], seg["length"]),
+                             (0, 199, 200))
+        # 中间切一格：两段各 100 格，均不超 150，故窗口不再报超限
+        self.client.post("/api/cell/flip", json={"r": 90, "c": 100})
+        data = self.client.get("/api/view?r0=90&c0=90&rows=1&cols=20").get_json()
+        self.assertEqual(data["segments"]["horizontal"], [])
+        # 被切开的第 100 列两段各 100 格，均不超限；其余 19 列仍整列超限
+        self.assertEqual(len(data["segments"]["vertical"]), 19)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
